@@ -472,6 +472,7 @@
       "properties": {
         "task_id": {"type": ["integer", "string"]},
         "state": {"enum": ["active", "queued", "done", "stopped"]},
+        "needs_input": {"type": "boolean", "description": "The run ended with a question. Show the question instead of a success checkmark."},
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},

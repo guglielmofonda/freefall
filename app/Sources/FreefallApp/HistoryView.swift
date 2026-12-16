@@ -62,7 +62,7 @@ struct HistoryView: View {
 
     func row(_ t: TaskRecord) -> some View {
         HStack(spacing: 8) {
-            StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
+            TaskGlyph(task: t)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.title).font(T.body).lineLimit(1)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
@@ -118,6 +118,7 @@ struct HistoryView: View {
         let day = cal.isDateInToday(t.started) ? "Today" : cal.isDateInYesterday(t.started) ? "Yesterday"
             : t.started.formatted(.dateTime.day().month(.abbreviated))
         var s = "\(day) \(t.started.formatted(date: .omitted, time: .shortened)) · \(t.mode.capitalized) · \(t.steps.count) actions · \(String(format: "%.1f s", t.duration))"
+        if t.state == "asked" { s = "Needs your input · " + s }
         if waited > 0 { s += String(format: ", %.1f s of it waiting for you", waited / 1000) }
         return s
     }

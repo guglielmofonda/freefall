@@ -23,7 +23,10 @@ def test_asked_is_noted_not_an_error():
             await session.plan(SimpleNamespace(run=asks, cfg=SimpleNamespace(guide=False), said=[]), task)
             assert not [c for c in session.emit.await_args_list if c.args == ("error",)]
             assert session.tasks.notes(task.id) == ["What would you like me to continue?"]
-            assert session.describe(session.tasks.get(task.id))["state"] != "stopped"
+            update = session.describe(session.tasks.get(task.id))
+            assert update["state"] == "done" and update["needs_input"] is True
+            other = session.tasks.add("new task", activate=True)
+            assert "needs_input" not in session.describe(other)
         finally:
             await session.close()
 

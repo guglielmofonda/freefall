@@ -718,7 +718,7 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if t.state == "done", t.needs_input != true, overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
         case EventType.axQuery:

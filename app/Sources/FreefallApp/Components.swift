@@ -83,6 +83,19 @@ extension InputMode {
     }
 }
 
+struct TaskGlyph: View {
+    let task: TaskRecord
+    var body: some View {
+        if task.state == "asked" {
+            Image(systemName: "questionmark.circle.fill")
+                .foregroundStyle(P.hold).frame(width: 16, height: 16)
+                .accessibilityLabel("Needs your input")
+        } else {
+            StepGlyph(status: task.status)
+        }
+    }
+}
+
 /// 16 pt status glyph for a step or task.
 struct StepGlyph: View {
     let status: Step.Status

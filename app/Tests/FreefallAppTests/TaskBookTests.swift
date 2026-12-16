@@ -96,3 +96,17 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+
+@Test func aQuestionEndsTheRunWithoutShowingSuccess() throws {
+    let json = #"{"task_id":1,"title":"Write a draft","state":"done","needs_input":true,"notes":["Which tab?"]}"#
+    let question = try JSONDecoder().decode(TaskUpdated.self, from: Data(json.utf8))
+    var tasks: [TaskRecord] = []
+    TaskBook.update(question, session: "demo", mode: "background", in: &tasks)
+    #expect(tasks[0].status == .waiting)
+    #expect(tasks[0].ended != nil && !tasks[0].landed)
+    #expect(tasks[0].notes == ["Which tab?"])
+    TaskBook.update(TaskUpdated(taskID: "1", state: "done", title: "Write a draft"),
+                    session: "demo", mode: "background", in: &tasks)
+    #expect(tasks.count == 1 && tasks[0].landed)
+}

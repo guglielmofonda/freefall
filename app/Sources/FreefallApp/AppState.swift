@@ -27,7 +27,7 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     /// session, so the raw task id is not unique. Nil in older records.
     var run: String?
     var title: String
-    var state: String  // active | queued | done | stopped
+    var state: String  // active | queued | done | stopped | asked
     var started: Date
     var ended: Date?
     var mode: String
@@ -35,6 +35,15 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
+    var status: Step.Status {
+        switch state {
+        case "asked": return .waiting
+        case "active": return .active
+        case "queued": return .todo
+        case "done": return .done
+        default: return .failed
+        }
+    }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
@@ -56,14 +65,15 @@ enum TaskBook {
     /// UUID, start time and mode) even when an older run had the same task id.
     static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) {
         let key = run(session: session, task: t.task_id)
+        let state = t.state == "done" && t.needs_input == true ? "asked" : t.state
         if let i = tasks.firstIndex(where: { $0.run == key }) {
-            tasks[i].state = t.state
+            tasks[i].state = state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
             if t.state == "done" || t.state == "stopped" { tasks[i].ended = tasks[i].ended ?? now }
         } else {
             let ended: Date? = t.state == "done" || t.state == "stopped" ? now : nil
-            tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
+            tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: state, started: now, ended: ended,
                                     mode: mode, notes: t.notes ?? []), at: 0)
         }
         tasks = retainingHistory(tasks, session: session)

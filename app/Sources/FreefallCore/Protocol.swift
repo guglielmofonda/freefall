@@ -622,6 +622,7 @@ public struct NamedRoutine: Codable, Equatable, Sendable {
 
 public struct TaskUpdated: Codable, Equatable, Sendable {
     public var routine: RoutinePlan? = nil
+    public var needs_input: Bool? = nil
     public var task_id: String
     public var state: String
     public var title: String
@@ -658,6 +659,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         }
         origin = try? c.decode(String.self, forKey: .origin)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
+        needs_input = try? c.decode(Bool.self, forKey: .needs_input)
     }
 }
 
