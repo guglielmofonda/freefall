@@ -22,7 +22,13 @@ struct PopoverView: View {
                 modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
             }
             askField.padding(.horizontal, 14)
-            talkHint.padding(.horizontal, 14).padding(.top, 6)
+            if state.handsFreeActive {
+                Text("Say “Hey Freefall” with your command.")
+                    .font(T.caption).foregroundStyle(P.ink2).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.top, 6)
+            } else {
+                talkHint.padding(.horizontal, 14).padding(.top, 6)
+            }
             if let note = state.talkMovedNote ?? state.shortcutNote {
                 shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
             }
@@ -129,18 +135,22 @@ struct PopoverView: View {
 
     var askField: some View {
         HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
+            Button {
+                if state.handsFree != nil { state.endHandsFree() }
+                else if state.listening { state.stopListening() }
+                else { state.startListening() }
+            } label: {
                 ZStack {
-                    Circle().fill(state.listening ? P.canopy : Color.clear)
-                    Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
+                    Circle().fill((state.listening || state.handsFreeActive) ? P.canopy : Color.clear)
+                    Circle().stroke((state.listening || state.handsFreeActive) ? Color.clear : P.canopy, lineWidth: 1.2)
                     Image(systemName: "mic.fill").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(state.listening ? .white : P.canopy)
+                        .foregroundStyle((state.listening || state.handsFreeActive) ? .white : P.canopy)
                 }
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
+            .accessibilityLabel(state.handsFree != nil ? "Turn off hands-free" : state.listening ? "Stop listening" : "Talk")
+            .help(state.handsFree != nil ? "Turn off hands-free" : "Talk: hold \(state.companion.talk.display)")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -213,13 +223,34 @@ struct PopoverView: View {
         }
     }
 
+    var handsFreeToggle: some View {
+        HStack(spacing: 8) {
+            Circle().fill(state.handsFreeActive ? P.canopy : P.ink3).frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Hands-free").font(T.label).foregroundStyle(P.ink)
+                Text(state.handsFreeHint)
+                    .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Toggle("", isOn: Binding(get: { state.handsFree != nil }, set: state.setHandsFree))
+                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                .disabled(state.listening || state.live)
+                .accessibilityLabel("Hands-free")
+                .accessibilityHint("Listens on this Mac for Hey Freefall followed by a command.")
+                .help("Keeps the mic open. Audio stays on this Mac. Commands go to your selected model.")
+        }
+    }
+
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            Group {
+                if state.offersHandsFree { handsFreeToggle } else { liveToggle }
+            }.padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
+                .fixedSize(horizontal: false, vertical: true)
                 .animation(Theme.Motion.snappy, value: state.mode)
         }
     }

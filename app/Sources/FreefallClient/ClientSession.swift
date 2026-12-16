@@ -77,6 +77,7 @@ public struct GuideMark: Equatable, Sendable {
 
 /// What the UI (or freefall-client) hears about. All callbacks run on the main queue.
 public struct SessionEvents {
+    public var userStop: () -> Void = {}
     public var log: (String) -> Void = { _ in }
     public var connected: (SessionCreated) -> Void = { _ in }
     public var disconnected: (String) -> Void = { _ in }
@@ -123,6 +124,7 @@ public final class ClientSession {
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
+    public var stopShortcutAvailable: Bool { tap?.tap != nil }
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
@@ -1121,6 +1123,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            events.userStop()
             voice.flush()
             escapePressed()
         }

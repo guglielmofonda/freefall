@@ -198,7 +198,10 @@ final class AppState: ObservableObject {
     /// the model to a company not in it asks again before any frame or audio
     /// goes there.
     @Published var consent: Disclosure.Consent {
-        didSet { defaults.set(consent.stored, forKey: "disclosureRecipients") }
+        didSet {
+            defaults.set(consent.stored, forKey: "disclosureRecipients")
+            if handsFree != nil && !disclosureAccepted { endHandsFree() }
+        }
     }
     /// Live was asked for, but its company is not accepted yet: the
     /// disclosure names it, and accepting turns Live on.
@@ -252,6 +255,11 @@ final class AppState: ObservableObject {
 
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
+        if handsFreeActive {
+            session?.speakLive = false
+            session?.setSpeech(nil, key: { nil })
+            return
+        }
         session?.speakLive = liveVoice
         session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
     }
@@ -310,14 +318,21 @@ final class AppState: ObservableObject {
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
-    @Published var status: ConnectionStatus = .off { didSet { updateVoiceIndicator() } }
+    @Published var status: ConnectionStatus = .off {
+        didSet {
+            if status != .connected && !(status == .connecting && oldValue == .connecting) { endHandsFree() }
+            updateVoiceIndicator()
+        }
+    }
+    @Published var handsFree: HandsFreeListener?
+    @Published var handsFreeActive = false { didSet { updateVoiceIndicator() } }
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false { didSet { updateVoiceIndicator() } }
     @Published var live = false { didSet { updateVoiceIndicator() } }
     @Published var liveDetail: String?
-    /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
+    /// An empty id uses the configured speech service, which may be local Phonon.
     @Published var speechModel: String {
         didSet {
             guard speechModel != oldValue else { return }
@@ -505,17 +520,17 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     private func updateVoiceIndicator() {
-        overlay.model.updateInput(connected: status == .connected, microphoneOpen: listening || live)
+        overlay.model.updateInput(connected: status == .connected, microphoneOpen: microphoneOpen)
     }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: microphoneOpen)
     }
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+                             active: sharingForTask, voiceLocal: voiceStaysLocal)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -552,9 +567,15 @@ final class AppState: ObservableObject {
         consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
     }
 
+    private var sharingForTask: Bool {
+        if handsFreeActive { return [.thinking, .working, .waiting].contains(label) }
+        return menuBarActivity.isActive
+    }
+
     var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+        if handsFreeActive && !sharingForTask { return "Listening" }
+        return Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
+                                active: sharingForTask)
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
@@ -592,6 +613,7 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        endHandsFree()
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
@@ -662,6 +684,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        endHandsFree()
         switch BrainLaunch.settingsChange(brainRunning: brain.running, sessionOpen: session != nil) {
         case .nothing:
             return
@@ -742,11 +765,16 @@ final class AppState: ObservableObject {
     /// What the app does with a session's events. Separate from opening it,
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
+        s.events.userStop = { [weak self, weak s] in
+            guard let self, self.session === s else { return }
+            self.endHandsFree()
+        }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            self.startHandsFree()
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
@@ -874,6 +902,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        endHandsFree()
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
     }
@@ -884,6 +913,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
+        if on { endHandsFree() }
         if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
@@ -930,6 +960,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        endHandsFree()
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
