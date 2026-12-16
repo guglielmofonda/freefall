@@ -310,12 +310,12 @@ final class AppState: ObservableObject {
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
-    @Published var status: ConnectionStatus = .off
+    @Published var status: ConnectionStatus = .off { didSet { updateVoiceIndicator() } }
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
-    @Published var listening = false
-    @Published var live = false
+    @Published var listening = false { didSet { updateVoiceIndicator() } }
+    @Published var live = false { didSet { updateVoiceIndicator() } }
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
@@ -432,6 +432,7 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        updateVoiceIndicator()
     }
 
     /// macOS's own shortcut table and enabled keyboards (read-only preferences).
@@ -502,6 +503,10 @@ final class AppState: ObservableObject {
 
     /// The app Private mode shares, nil when none is picked.
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
+
+    private func updateVoiceIndicator() {
+        overlay.model.updateInput(connected: status == .connected, microphoneOpen: listening || live)
+    }
 
     var menuBarActivity: MenuBarActivity {
         MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
@@ -949,9 +954,9 @@ final class AppState: ObservableObject {
     func stopListening() {
         guard listening, !live else { return }
         mic.stop()
+        overlay.model.set(state: .thinking)
         listening = false
         session?.endAudio()
-        overlay.model.set(state: .thinking)
     }
 
     // MARK: - Companion: microphone, answer, memory

@@ -229,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let activity = state.menuBarActivity
         b.image = StatusIcon.image(running: activity.isActive)
         let label = activity.displayLabel
-        let word = label == .idle ? "" : ", \(label.word)"
+        let word = label == .idle ? (state.status == .connected ? ", Ready" : "") : ", \(label.word)"
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading

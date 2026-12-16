@@ -153,21 +153,23 @@ public struct LabelPill: View {
 
     public var body: some View {
         HStack(spacing: 7) {
-            Circle().fill(state.dot).frame(width: 6, height: 6)
+            Circle().fill(state == .idle ? Theme.Palette.landed : state.dot).frame(width: 6, height: 6)
                 .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
             labelText
-            Button(action: onStop) {
-                ZStack {
-                    Circle().fill(Theme.Palette.ink.opacity(0.10))
-                    RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
+            if state != .idle {
+                Button(action: onStop) {
+                    ZStack {
+                        Circle().fill(Theme.Palette.ink.opacity(0.10))
+                        RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
+                    }
+                    .frame(width: 18, height: 18)
                 }
-                .frame(width: 18, height: 18)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop task")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop task")
         }
         .padding(.leading, 10)
-        .padding(.trailing, 4)
+        .padding(.trailing, state == .idle ? 10 : 4)
         .frame(height: 26)
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()

@@ -127,15 +127,28 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Commands from the session
 
+    // The server calls an idle session "Listening", even with the microphone closed.
+    // The Mac app knows when capture starts and stops. Demos without an input source
+    // keep their scripted labels.
+    private var resting: (state: BuddyState, text: String)?
+
+    public func updateInput(connected: Bool, microphoneOpen: Bool) {
+        resting = microphoneOpen ? (.listening, "Listening") : (.idle, connected ? "Ready" : "")
+        if state == .idle || state == .listening { set(state: .idle) }
+    }
+
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
-    public func set(state s: BuddyState, text: String? = nil) {
-        let changed = s != state
+    public func set(state requested: BuddyState, text: String? = nil) {
+        let input = requested == .idle || requested == .listening ? resting : nil
+        let s = input?.state ?? requested
+        let caption = input?.text ?? text ?? s.word
+        let changed = s != state || (s == .idle && caption != labelText)
         state = s
-        labelText = text ?? s.word
+        labelText = caption
         if changed {
             lastStateChange = Self.now
             Announcer.shared.announce("Freefall is \(labelText.isEmpty ? "idle" : labelText)")
