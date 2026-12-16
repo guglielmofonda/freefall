@@ -23,6 +23,11 @@ def _mac_brain(monkeypatch):
     "request_text, address",
     [
         ("open example.com", "https://example.com"),
+        ("open YouTube.", "https://www.youtube.com/"),
+        ("Please open you tube!", "https://www.youtube.com/"),
+        ("open youtube.com.", "https://youtube.com"),
+        ("open example.com!", "https://example.com"),
+        ("open https://example.com/a.", "https://example.com/a."),
         ("Open github.com/trending", "https://github.com/trending"),
         ('please open "example.com/path?q=one&sort=two#top"', "https://example.com/path?q=one&sort=two#top"),
         ("open http://example.org:8080/a", "http://example.org:8080/a"),
@@ -74,6 +79,12 @@ def test_app_folder_and_longer_tasks_keep_their_meaning():
     for name in ["Safari.app", "com.apple.Safari", "README.md", "Downloads", "~/example.com", "/tmp/example.org"]:
         assert instant.match("open " + name).text == name
     assert instant.match("open example.com and find the docs") is None
+    assert instant.match("open YouTube and search for cats") is None
+    assert instant.match("open YouTube app.").text == "YouTube"
+    assert instant.match("open my YouTube folder.").text == "YouTube"
+    assert instant.match("open com.apple.Safari.").text == "com.apple.Safari"
+    assert instant.match("open Notes.app.").text == "Notes.app"
+    assert instant.match("type YouTube.").kind == "type"
 
 
 def test_url_is_not_compared_to_the_frontmost_app_name():

@@ -252,6 +252,13 @@ def match(
         return Intent("type", text=body)
 
     if verb == "open" and rest:
+        # Speech recognition adds sentence punctuation. A bare site name
+        # can safely lose it, but a URL path or query may need the last dot.
+        # Keep explicit app/folder requests and longer tasks on their usual paths.
+        if rest.casefold() in {"youtube", "you tube"}:
+            return Intent("open", text="https://www.youtube.com/")
+        if re.fullmatch(r"[a-z0-9.-]+", rest, flags=re.I | re.ASCII) and (link := instant_link(rest)):
+            return Intent("open", text=link)
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
