@@ -105,6 +105,12 @@ def test_wire_opens_without_planner_and_refuses_unknown_scheme():
             assert command["line"] == 'open "https://example.com"' and command["mode"] == "dry-run"
             await ack(ws, command)
             await asyncio.wait_for(session.job, 2)
+            await send(ws, "input.text.append", text="open YouTube.")
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert command["line"] == 'open "https://www.youtube.com/"'
+            assert command["mode"] == "dry-run"
+            await ack(ws, command)
+            await asyncio.wait_for(session.job, 2)
             await send(ws, "input.text.append", text="open custom:unknown")
             assert "open_scheme_refused" in (await until(ws, "error", code="instant"))["message"]
             await asyncio.wait_for(session.job, 2)
