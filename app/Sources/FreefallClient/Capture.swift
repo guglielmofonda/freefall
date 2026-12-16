@@ -59,6 +59,7 @@ public struct CaptureOptions: Sendable {
     public var displayID: CGDirectDisplayID = CGMainDisplayID()
     /// A window was already resolved in Quartz stacking order.
     var fixedDisplay = false
+    var independentWindow: IndependentWindow?
     public init() {}
 }
 
@@ -113,6 +114,20 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     public func start() async throws {
         var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        if let window = options.independentWindow {
+            guard !stopped, options.guardsFrames, let pid = options.targetApp.flatMap(Int32.init),
+                  let identity = ProcessIdentity.of(pid),
+                  let sc = content.windows.first(where: {
+                      $0.windowID == window.id && $0.owningApplication?.processID == pid &&
+                          $0.windowLayer == 0 && window.matches($0.frame)
+                  }) else { throw Self.stoppedError }
+            bound = identity
+            let r = window.frame
+            display = DisplayGeometry(id: fullDisplay.id, x: r.minX, y: r.minY,
+                                      widthPt: r.width, heightPt: r.height, scale: fullDisplay.scale)
+            try await startStream(SCContentFilter(desktopIndependentWindow: sc))
+            return
+        }
         // A just-launched app can take a moment to appear in the shareable
         // content. Wait for it; never fall back to the whole display, or the
         // model would see everything else on screen.
@@ -171,6 +186,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
+        try await startStream(filter)
+    }
+
+    private func startStream(_ filter: SCContentFilter) async throws {
         let s = SCStream(filter: filter, configuration: configuration(for: display), delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if stopped { throw Self.stoppedError }
@@ -200,12 +219,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let (w, h) = Mapping.frameSize(widthPt: area.widthPt, heightPt: area.heightPt, scale: area.scale, maxEdge: options.maxEdge)
         cfg.width = w
         cfg.height = h
-        if area != fullDisplay {
+        if options.independentWindow != nil {
+            cfg.ignoreShadowsSingleWindow = true
+        } else if area != fullDisplay {
             cfg.sourceRect = CGRect(x: area.x - fullDisplay.x, y: area.y - fullDisplay.y, width: area.widthPt, height: area.heightPt)
         }
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.showsCursor = true
+        cfg.showsCursor = options.independentWindow == nil
         cfg.queueDepth = 3
         return cfg
     }
@@ -371,6 +392,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
+        // A suspended Space can return a blank surface. A blank image
+        // cannot establish that the isolated window is ready for input.
+        if options.independentWindow != nil, gate.last == nil,
+           let lo = grid.min(), let hi = grid.max(), hi - lo < 8 { return }
         let changed = gate.feed(grid, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
@@ -379,6 +404,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func heartbeatIfDue(_ pb: CVPixelBuffer, area: DisplayGeometry, captured: Double? = nil) {
+        if options.independentWindow != nil && gate.last == nil { return }
         guard clock.now() - lastSent >= options.heartbeat else { return }
         emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, captured: captured)
     }
@@ -392,7 +418,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
             guard let id = bound, boundAlive(id) else { return }
-            guard let out = Self.maskedJPEG(CIImage(cvPixelBuffer: pb), windows: Self.windowBounds(pid: id.pid),
+            let rects: [(x: Double, y: Double, w: Double, h: Double)]
+            if let window = options.independentWindow {
+                guard IndependentWindow.candidates(pid: id.pid).contains(window) else { return }
+                rects = [(area.x, area.y, area.widthPt, area.heightPt)]
+            } else {
+                rects = Self.windowBounds(pid: id.pid)
+            }
+            guard let out = Self.maskedJPEG(CIImage(cvPixelBuffer: pb), windows: rects,
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
             else { return }
             windows = out.windows

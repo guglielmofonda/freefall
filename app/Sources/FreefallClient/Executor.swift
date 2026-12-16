@@ -74,11 +74,14 @@ public final class Executor {
     private var openedProcess: ProcessIdentity?
     private(set) var followed: ProcessIdentity?
     private var followedDisplay: DisplayGeometry?
+    private var followedWindow: IndependentWindow?
     var identity: (pid_t) -> ProcessIdentity? = ProcessIdentity.of
     var windows: (pid_t) -> [CGRect] = AppWindowFollow.windows
     var foregroundPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
 
-    func follow(_ process: ProcessIdentity?, on display: DisplayGeometry? = nil) {
+    func follow(_ process: ProcessIdentity?, on display: DisplayGeometry? = nil, window: IndependentWindow? = nil) {
+        followedWindow = window
+        (poster as? CGEventPoster)?.independentWindow = window
         followed = process
         followedDisplay = display
         lastPID = process?.pid
@@ -227,7 +230,15 @@ public final class Executor {
             mapping.map { m in let g = m.toGlobal(Double(p.x), Double(p.y)); return CGPoint(x: g.x, y: g.y) }
         }
         if let id = followed, !cmd.isShow, cmd.isMutating || cursor != nil || cmd.verb == "hold" {
-            let rects = windows(id.pid)
+            let rects: [CGRect]
+            if let window = followedWindow {
+                guard mode == .background, identity(id.pid) == id, window.acceptsInput(id.pid) else {
+                    return ExecOutcome(ok: false, error: "window_changed", via: "none")
+                }
+                rects = [window.frame]
+            } else {
+                rects = windows(id.pid)
+            }
             if let display = followedDisplay,
                AppWindowFollow.display(windows: rects, displays: Displays.all()) != display {
                 return ExecOutcome(ok: false, error: "window_changed", via: "none")
@@ -336,7 +347,9 @@ public final class Executor {
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
-            if let p = cursor, let hit = app.elementOrDeepest(at: p), hit.pid == pid {
+            // For a different Space a global AX hit can point at the
+            // wrong window. Use the event pinned to the captured window.
+            if followedWindow == nil, let p = cursor, let hit = app.elementOrDeepest(at: p), hit.pid == pid {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):

@@ -99,4 +99,16 @@ import Testing
         #expect(s.executor.lastPID == nil)
         #expect(s.latest == nil)
     }
+
+    @Test func anotherSpaceNeedsOneWindowOrAnUnambiguousFocusedMatch() {
+        let a = IndependentWindow(id: 1, frame: CGRect(x: 0, y: 30, width: 590, height: 600))
+        let b = IndependentWindow(id: 2, frame: CGRect(x: 600, y: 30, width: 600, height: 600))
+        let same = IndependentWindow(id: 3, frame: b.frame)
+        #expect(IndependentWindow.preferred([a, b], focus: nil) == nil)
+        #expect(IndependentWindow.preferred([a, b], focus: b.frame) == b)
+        #expect(IndependentWindow.preferred([a, b], focus: a.frame.offsetBy(dx: 1, dy: -1)) == a)
+        #expect(IndependentWindow.preferred([a, b, same], focus: b.frame) == nil)
+        #expect(IndependentWindow.preferred([a], focus: nil) == a)
+        #expect(IndependentWindow.preferred([], focus: nil) == nil)
+    }
 }

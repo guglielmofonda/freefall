@@ -9,6 +9,8 @@ final class AppWindowFollow {
     var firstFrame: UInt32?
     var timeout: DispatchWorkItem?
     var requestedActivation = false
+    var checkedOtherSpaces = false
+    var retries = 0
 
     init(_ process: ProcessIdentity) { self.process = process }
 
@@ -116,12 +118,38 @@ extension ClientSession {
         }
         guard !needsFocus, let display = AppWindowFollow.display(windows: AppWindowFollow.windows(id.pid),
                                                                 displays: Displays.all()) else {
+            view.retries += 1
+            if view.retries >= 4, !view.checkedOtherSpaces {
+                view.checkedOtherSpaces = true
+                work.async { [weak self, weak view] in
+                    guard let self, let view, ProcessIdentity.of(id.pid) == id else { return }
+                    let window = self.config.mode == .background ? IndependentWindow.resolve(id.pid) : nil
+                    DispatchQueue.main.async {
+                        guard self.following === view, view.timeout?.isCancelled == false else { return }
+                        if let window, let display = AppWindowFollow.display(windows: [window.frame], displays: Displays.all()) {
+                            self.events.log("Window follow: matched a window on another desktop")
+                            self.startFollowing(view, cmd, result, display: display, window: window)
+                        } else {
+                            self.events.log("Window follow: no unique window available yet")
+                            self.findWindow(view, cmd, result)
+                        }
+                    }
+                }
+                return
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak view] in
                 if let view { self?.findWindow(view, cmd, result) }
             }
             return
         }
+        startFollowing(view, cmd, result, display: display)
+    }
+
+    private func startFollowing(_ view: AppWindowFollow, _ cmd: WireCommand, _ result: ExecOutcome,
+                                display: DisplayGeometry, window: IndependentWindow? = nil) {
+        let id = view.process
         var options = config.capture
+        options.independentWindow = window
         options.mode = .app
         options.targetApp = String(id.pid)
         options.displayID = display.id
@@ -138,7 +166,8 @@ extension ClientSession {
                         return
                     }
                     view.timeout?.cancel()
-                    self.work.sync { self.executor.follow(id, on: display) }
+                    self.events.log(window == nil ? "Window follow: app frame ready" : "Window follow: independent frame ready")
+                    self.work.sync { self.executor.follow(id, on: display, window: window) }
                     self.publishCapture(frame)
                     view.firstFrame = self.captureSerial
                     var ready = result
@@ -152,7 +181,10 @@ extension ClientSession {
         view.source = source
         let failed = { [weak self, weak view] in
             DispatchQueue.main.async {
-                if let view { self?.windowUnavailable(view, cmd) }
+                if let self, let view, self.following === view, view.source != nil {
+                    self.events.log("Window follow: stream unavailable")
+                    self.windowUnavailable(view, cmd)
+                }
             }
         }
         source.onError = { _ in failed() }
