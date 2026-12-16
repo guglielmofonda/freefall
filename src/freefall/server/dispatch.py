@@ -88,6 +88,8 @@ def _reported_name(name: str) -> str:
 
 
 class WireGate(SafetyGate):
+    unconfirmed_id: str | None = None
+
     def __init__(self, session, decider):
         self.s = session
         cfg = session.cfg
@@ -167,7 +169,11 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        needs_confirmation = v.action == "confirm"
+        result = await super().finalize(cmd, v)
+        if needs_confirmation and result.action == "deny":
+            self.unconfirmed_id = s.cmd_id
+        return result
 
 
 class DryRunOnly(ValueError):
@@ -340,6 +346,41 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
+# Only these fixed labels may reach task history and logs. A client error or
+# confirmation reason can include window titles, selected text or command input.
+_STOP_ACTIONS = {
+    "open": "opening the target",
+    "type": "typing",
+    "press": "a key press",
+    "click": "a click",
+    "scroll": "scrolling",
+    "copy": "copying",
+}
+_STOP_CAUSES = {
+    "no_target_app": "no app was ready to receive input",
+    "off_target_app": "the target was outside the shared app",
+    "off_target_element": "the control was outside the shared app",
+    "open_not_found": "the app or folder was not found",
+    "target_changed": "the target changed",
+    "background_focus": "the action required foreground focus",
+    "element_disabled": "the control was disabled",
+    "ax_focus_failed": "the field refused focus",
+    "no acknowledgement": "the app did not confirm the action",
+    "no_frame_mapping": "the display could not be matched to the screen image",
+    "copy_failed": "the selection could not be copied",
+}
+
+
+def command_stop_reason(verb: str, error: str | None, denied: bool, *, unconfirmed: bool = False) -> str:
+    action = _STOP_ACTIONS.get(verb, "the next action")
+    if denied:
+        if unconfirmed:
+            return f"{action} was not confirmed"
+        return f"the safety check blocked {action}"
+    code = (error or "").partition(":")[0].strip()
+    return f"{action} failed — " + _STOP_CAUSES.get(code, "the app reported an execution error")
+
+
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
@@ -485,7 +526,14 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(
+                    command_stop_reason(
+                        cmd.verb,
+                        error,
+                        timing.extra.get("verdict") == "deny",
+                        unconfirmed=isinstance(self.gate, WireGate) and self.gate.unconfirmed_id == cmd_id,
+                    )
+                )
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

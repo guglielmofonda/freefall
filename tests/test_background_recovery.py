@@ -20,7 +20,7 @@ import pytest
 from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
+from freefall.server.dispatch import command_stop_reason, CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
@@ -187,7 +187,8 @@ def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
             await send(ws, "input.text.append", text="open Safari and search for kites")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             await refuse(ws, c, error)
-            await until(ws, "task.updated", state="stopped")
+            result = await until(ws, "task.updated", state="stopped")
+            assert command_stop_reason("press", error, False) in str(result["notes"])
 
     asyncio.run(run())
     assert len(seen) == 1
@@ -446,3 +447,29 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_stop_reason_distinguishes_denial_and_execution_without_echoing_private_details():
+    assert command_stop_reason("type", None, True) == "the safety check blocked typing"
+    assert command_stop_reason("press", None, True, unconfirmed=True) == "a key press was not confirmed"
+    assert command_stop_reason("type", "target_changed: private", False) == "typing failed — the target changed"
+    assert (
+        command_stop_reason("private", "private", False)
+        == "the next action failed — the app reported an execution error"
+    )
+
+
+def test_declined_confirmation_has_its_own_stop_message(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    planner(monkeypatch, [["press cmd+delete"]], [])
+
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="move this file to the trash")
+            q = await until(ws, "confirm.request")
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            result = await until(ws, "task.updated", state="stopped")
+            assert "a key press was not confirmed" in str(result["notes"])
+
+    asyncio.run(run())
