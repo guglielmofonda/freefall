@@ -1,0 +1,5 @@
+Vocabulary.txt
+*.wav
+*.pcm
+*.plist
+venv/

@@ -1,0 +1,19 @@
+# Private vocabulary. The installer copies this file outside the repository.
+# Enter one spelling per line. Separate optional aliases with a vertical bar.
+
+[Priority]
+Slack
+in Slack
+Search Slack
+Robin
+Robin in Slack
+
+[People]
+Taylor Rivera
+
+[Apps]
+ChatGPT | Chat GPT
+Freefall | Free Fall
+
+[Work]
+Example Project
