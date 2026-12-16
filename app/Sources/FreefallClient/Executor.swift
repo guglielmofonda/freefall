@@ -24,6 +24,8 @@ public struct ExecOutcome: Sendable {
     /// `point #N`: the element's frame now (global points), for the overlay.
     /// Local only, never sent.
     public var area: CGRect?
+    /// Local only. The actual process returned by Launch Services.
+    var openedProcess: ProcessIdentity?
 
     public init(ok: Bool, error: String? = nil, via: String, postedAt: Double? = nil, observed: [String: String] = [:],
                 planned: [OSEvent] = [], cursor: CGPoint? = nil)
@@ -69,6 +71,21 @@ public final class Executor {
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
+    private var openedProcess: ProcessIdentity?
+    private(set) var followed: ProcessIdentity?
+    private var followedDisplay: DisplayGeometry?
+    var identity: (pid_t) -> ProcessIdentity? = ProcessIdentity.of
+    var windows: (pid_t) -> [CGRect] = AppWindowFollow.windows
+    var foregroundPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+
+    func follow(_ process: ProcessIdentity?, on display: DisplayGeometry? = nil) {
+        followed = process
+        followedDisplay = display
+        lastPID = process?.pid
+        lastFocused = nil
+        selectedAll = nil
+    }
+
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -85,7 +102,7 @@ public final class Executor {
     /// click now, front to back, marked when the target owns it; nil when the
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
-        guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
+        guard let pid = self.followed?.pid ?? self.targetApp.flatMap({ Apps.find($0)?.processIdentifier }) else { return nil }
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
@@ -168,6 +185,9 @@ public final class Executor {
     // MARK: - Target resolution
 
     public func targetPID(at point: CGPoint?) -> pid_t? {
+        // An isolated app frame can show a window behind another app.
+        // Never hit-test that frame against the user's foreground desktop.
+        if let id = followed { return identity(id.pid) == id ? id.pid : nil }
         if let name = targetApp {
             return Apps.find(name)?.processIdentifier
         }
@@ -189,7 +209,11 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
-        if case .open(let name) = cmd { return open(name) }
+        if case .open(let name) = cmd {
+            guard held.isEmpty else { return ExecOutcome(ok: false, error: "target_changed", via: "none") }
+            openedProcess = nil
+            return open(name)
+        }
         // The picture travels with the wire command; the session calls copyPicture.
         if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
@@ -201,6 +225,18 @@ public final class Executor {
         }
         let cursor: CGPoint? = cmd.point.flatMap { p in
             mapping.map { m in let g = m.toGlobal(Double(p.x), Double(p.y)); return CGPoint(x: g.x, y: g.y) }
+        }
+        if let id = followed, !cmd.isShow, cmd.isMutating || cursor != nil || cmd.verb == "hold" {
+            let rects = windows(id.pid)
+            if let display = followedDisplay,
+               AppWindowFollow.display(windows: rects, displays: Displays.all()) != display {
+                return ExecOutcome(ok: false, error: "window_changed", via: "none")
+            }
+            guard identity(id.pid) == id, !rects.isEmpty,
+                  mode != .drive || foregroundPID() == id.pid,
+                  cursor.map({ point in rects.contains { $0.contains(point) } }) ?? true else {
+                return ExecOutcome(ok: false, error: "window_changed", via: "none")
+            }
         }
         if cmd.isShow {  // points and ink: the overlay draws them, in every mode
             return ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), cursor: cursor)
@@ -217,7 +253,7 @@ public final class Executor {
                                planned: planned, cursor: cursor)
         case .drive:
             // A release without a point (`release_mouse`) always goes through.
-            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
+            if followed != nil || (targetApp != nil && restrictClicksToTarget), planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
                 // refuse any where that is not the target app's.
                 guard let stack = windowStack() else {
@@ -300,7 +336,7 @@ public final class Executor {
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
-            if let p = cursor, let hit = app.elementOrDeepest(at: p) {
+            if let p = cursor, let hit = app.elementOrDeepest(at: p), hit.pid == pid {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):
@@ -337,7 +373,7 @@ public final class Executor {
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
         var node: AXNode? = hit
         for _ in 0..<4 {
-            guard let n = node else { break }
+            guard let n = node, followed == nil || n.pid == followed?.pid else { break }
             if n.isText {
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
@@ -565,39 +601,34 @@ public final class Executor {
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
     /// bring it forward (drive); background opens without taking focus.
     /// Returns an error string or nil. Replaceable in tests.
-    public var performOpen: (OpenTarget, Bool) -> String? = { target, activate in
+    public lazy var performOpen: (OpenTarget, Bool) -> String? = { [weak self] target, activate in
         let ws = NSWorkspace.shared
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = activate
         let done = DispatchSemaphore(value: 0)
         var failed = false
+        var opened: ProcessIdentity?
+        let completed: (NSRunningApplication?, Error?) -> Void = { app, error in
+            opened = app.flatMap { ProcessIdentity.of($0.processIdentifier) }
+            failed = error != nil
+            done.signal()
+        }
         switch target {
         case .link(let url, let browser):
             if let browser {
-                ws.open([url], withApplicationAt: browser, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open([url], withApplicationAt: browser, configuration: cfg, completionHandler: completed)
             } else {
-                ws.open(url, configuration: cfg) { _, e in
-                    failed = e != nil
-                    done.signal()
-                }
+                ws.open(url, configuration: cfg, completionHandler: completed)
             }
         case .app(let path):
-            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.openApplication(at: URL(fileURLWithPath: path), configuration: cfg, completionHandler: completed)
         case .folder(let path):
             // Finder, never the folder's default handler: a folder only ever shows in Finder.
             guard let finder = ws.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return "open_failed" }
-            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg) { _, e in
-                failed = e != nil
-                done.signal()
-            }
+            ws.open([URL(fileURLWithPath: path, isDirectory: true)], withApplicationAt: finder, configuration: cfg, completionHandler: completed)
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
+        self?.openedProcess = opened
         return failed ? "open_failed" : nil
     }
 
@@ -678,7 +709,10 @@ public final class Executor {
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
         }
-        return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+        if mode == .background, let openedProcess { lastPID = openedProcess.pid }
+        var result = ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
+        result.openedProcess = openedProcess
+        return result
     }
 
     // MARK: - copy X Y W H

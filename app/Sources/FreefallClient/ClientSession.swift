@@ -123,6 +123,9 @@ public final class ClientSession {
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
+    var following: AppWindowFollow?
+    var captureSerial: UInt32 = 0
+    var desktopAfter: UInt32?
     var tap: UserInputTap?
     public var stopShortcutAvailable: Bool { tap?.tap != nil }
     var history: FrameHistory
@@ -317,7 +320,10 @@ public final class ClientSession {
 
     func startCapture() {
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async { self?.sendFrame(f) }
+            DispatchQueue.main.async {
+                guard let self, self.following == nil, !self.stopped else { return }
+                self.publishCapture(f)
+            }
         }
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onError = { [weak self] e in
@@ -484,8 +490,9 @@ public final class ClientSession {
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
-        let target = config.targetApp ?? q.app
-        let bound = config.isPrivate ? capturer?.bound : nil
+        let followed = following?.process
+        let target = followed.map { String($0.pid) } ?? config.targetApp ?? q.app
+        let bound = config.isPrivate ? capturer?.bound : followed
         let mapping = latest
         let t0 = Date()
         axWork.async { [weak self] in
@@ -627,14 +634,17 @@ public final class ClientSession {
         // command may have made stale, however late the read arrives.
         if AXPermission.trusted, !readingFocus {
             readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+            let view = following
+            let app = AXSearch.app(target: view.map { String($0.process.pid) } ?? config.targetApp,
+                                   bound: view?.process ?? capturer?.bound)
             let after = lastRanCmd
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
                 DispatchQueue.main.async {
+                    self?.readingFocus = false
+                    guard self?.following === view else { return }
                     self?.lastFocus = f
                     self?.lastFocusAfter = after
-                    self?.readingFocus = false
                 }
             }
         }
@@ -987,6 +997,19 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
             return
         }
+        if backend === executor, command.verb != "open",
+           command.isMutating || command.point != nil || command.verb == "hold" {
+            if let view = following, view.firstFrame == nil {
+                finish(cmd, ExecOutcome(ok: false, error: "window_changed", via: "none"))
+                return
+            }
+            if let first = following?.firstFrame ?? desktopAfter {
+                guard let seq = cmd.frame_seq, seq >= first, frames[seq] != nil else {
+                    finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                    return
+                }
+            }
+        }
         if command.element != nil {
             runElement(cmd, command, backend: backend, ticket: ticket)
             return
@@ -1032,6 +1055,11 @@ public final class ClientSession {
             let out = backend.execute(command, mapping: mapping)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
+                if case .open = command, out.ok, backend === self.executor,
+                   self.capturer != nil, self.live == nil, AppWindowFollow.enabled(self.config) {
+                    self.followOpen(cmd, out)
+                    return
+                }
                 self.finish(cmd, out)
             }
         }
@@ -1130,8 +1158,11 @@ public final class ClientSession {
         inFlight = nil
         busy = false
         generation = UUID()
+        let wasFollowing = following != nil
+        endFollow()
         let released = work.sync {
             simulation.releaseAll()
+            defer { if wasFollowing { executor.follow(nil) } }
             return executor.releaseAll()
         }
         guard let scope else { return }

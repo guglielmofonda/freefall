@@ -227,6 +227,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        self.window_frame = 0
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -311,6 +312,14 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
+        if cmd.verb == "open" and isinstance(observed, dict):
+            # The Mac sends its isolated app frame before acknowledging open.
+            # Accept a boundary only for a frame we actually received.
+            seq = observed.get("window_frame")
+            if isinstance(seq, str) and seq.isascii() and seq.isdigit() and len(seq) <= 10:
+                if frame.seq < int(seq) <= s.ring.seq:
+                    self.window_frame = int(seq)
+                    s.following_window = True
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
@@ -361,6 +370,8 @@ _STOP_CAUSES = {
     "off_target_app": "the target was outside the shared app",
     "off_target_element": "the control was outside the shared app",
     "open_not_found": "the app or folder was not found",
+    "open_window_unavailable": "no usable window appeared. Restore the window on this desktop and try again",
+    "window_changed": "the target window changed or lost focus. Check the window and try again",
     "target_changed": "the target changed",
     "background_focus": "the action required foreground focus",
     "element_disabled": "the control was disabled",
@@ -462,6 +473,14 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        if isinstance(self.executor, WireSink) and frame.seq < self.executor.window_frame and not self._releasing:
+            # Drop the entire remainder of the old plan, including a queued
+            # "done". Replan from the new view without simulating a user stop.
+            self._not_run(cmd)
+            if assessment:
+                assessment.cancel()
+            timing.extra["skipped"] = True
+            return
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
@@ -538,6 +557,24 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            if cmd.verb == "open" and isinstance(self.executor, WireSink) and self.executor.window_frame > frame.seq:
+                self._refused_turn = True  # skip early completion until the planner sees the new frame
+                self._done_summary = None
+                # Client state was captured only at task start. The user may
+                # be working in another foreground app throughout this task.
+                self.hints = [hint for hint in self.hints if not hint.startswith("Client state (untrusted):")]
+                window_hint = (
+                    "The frame shows only the app you just opened. Its window may be behind another app. "
+                    "Click and type inside this view. To change apps use open."
+                )
+                if window_hint not in self.hints:
+                    self.hints.append(window_hint)
+                self.feedback.append(
+                    "The new frame shows the opened app. Earlier queued steps were dropped. "
+                    "Inspect this view before acting. Locate the requested window, tab or conversation, "
+                    "using the app's own navigation or search if needed. Verify the destination before typing. "
+                    "Do not repeat open to select a tab. Use open to switch to a different app."
+                )
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
@@ -592,6 +629,10 @@ class SessionBrain(Brain):
             for i, cmd in enumerate(commands, 1):
                 t = self.clock.now()
                 await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
+                if isinstance(self.executor, WireSink) and self.executor.window_frame > frame.seq:
+                    if i < len(commands):
+                        self.confirmed.append("Window changed. Inspect the new frame before continuing.")
+                    break
                 last = self.timings[-1].extra
                 if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                     break

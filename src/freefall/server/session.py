@@ -243,6 +243,7 @@ class Session:
         self.held = set()
         self.status = "Listening"
         self.fresh_after = None
+        self.following_window = False
         self.capture = None
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
@@ -331,6 +332,9 @@ class Session:
     async def label(self, value):
         if value in ("Paused", "Listening"):
             self.held.clear()
+            if self.following_window:
+                self.following_window = False
+                self.fresh_after = self.clock.now()
         if value != self.status:
             self.status = value
             await self.emit("computer.label.updated", label=value)
@@ -1054,6 +1058,8 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "open_window_unavailable": "no usable window appeared. Restore it on this desktop and try again",
+        "window_changed": "the window changed or lost focus. Check it and try again",
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",

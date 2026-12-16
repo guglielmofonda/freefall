@@ -57,6 +57,8 @@ public struct CaptureOptions: Sendable {
     /// targets for the model to point at. The window mask still applies.
     public var cropToTarget = true
     public var displayID: CGDirectDisplayID = CGMainDisplayID()
+    /// A window was already resolved in Quartz stacking order.
+    var fixedDisplay = false
     public init() {}
 }
 
@@ -136,12 +138,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // With a target app, capture the display that holds its first
         // on-screen window (it may live on a secondary display).
         var displayID = options.displayID
-        if let app = targetApp, let w = content.windows.first(where: {
+        if !options.fixedDisplay, let app = targetApp, let w = content.windows.first(where: {
             $0.owningApplication?.processID == app.processID && $0.isOnScreen && $0.windowLayer == 0
         }), let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
             displayID = d.displayID
         }
-        guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+        guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? (options.fixedDisplay ? nil : content.displays.first) else {
             throw NSError(domain: "Freefall", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
         }
         fullDisplay = Displays.geometry(for: scDisplay.displayID)

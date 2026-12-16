@@ -473,3 +473,59 @@ def test_declined_confirmation_has_its_own_stop_message(monkeypatch):
             assert "a key press was not confirmed" in str(result["notes"])
 
     asyncio.run(run())
+
+
+def test_open_replans_from_the_new_app_before_typing(monkeypatch):
+    from test_server import frame
+
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(
+        monkeypatch,
+        [
+            ['open "Editor"', 'type "wrong"', 'done "premature"'],
+            ['open "Chat"', "click 40 20"],
+            ['type "draft"', 'done "drafted"'],
+        ],
+        seen,
+    )
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="read the editor and draft a reply in chat")
+            for seq, name in [(18, "Editor"), (19, "Chat")]:
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == f'open "{name}"' and cmd["frame_seq"] == seq - 1
+                await ws.send(frame(seq, "red" if seq == 18 else "blue"))
+                result = dict(cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"window_frame": str(seq)})
+                await send(ws, "computer.command.results", results=[result])
+            for line in ['type "draft"', 'done "drafted"']:
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["frame_seq"] == 19 and cmd["line"] == line
+                await ack(ws, cmd)
+            await until(ws, "task.updated", state="done")
+            await until(ws, "computer.label.updated", label="Listening")
+            assert s.fresh_after is not None
+            assert "Verify the destination before typing" in seen[1][1]
+            assert "frame shows only the app" in seen[2][1]
+
+    asyncio.run(run())
+
+
+def test_no_window_stops_instead_of_typing_into_a_different_app(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [['open "Editor"', 'type "wrong"', 'done "premature"']], seen)
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="draft a reply in editor")
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            await refuse(ws, cmd, "open_window_unavailable")
+            error = await until(ws, "error")
+            assert "no usable window" in error["message"]
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())

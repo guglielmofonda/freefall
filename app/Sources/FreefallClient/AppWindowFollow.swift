@@ -1,0 +1,163 @@
+import AppKit
+import FreefallCore
+
+/// A task can switch apps without changing the persistent capture settings.
+/// The first frame from each new stream is a boundary for pending input.
+final class AppWindowFollow {
+    let process: ProcessIdentity
+    var source: ScreenCapturer?
+    var firstFrame: UInt32?
+    var timeout: DispatchWorkItem?
+    var requestedActivation = false
+
+    init(_ process: ProcessIdentity) { self.process = process }
+
+    func stop() {
+        timeout?.cancel()
+        source?.stop()
+        source = nil
+    }
+
+    static func enabled(_ config: SessionConfig) -> Bool {
+        config.captureEnabled && config.captureMode == .screen && config.targetApp == nil &&
+            config.capture.targetApp == nil && (config.mode == .background || config.mode == .drive)
+    }
+
+    static func windows(_ pid: pid_t) -> [CGRect] {
+        ScreenCapturer.windowBounds(pid: pid).compactMap {
+            guard $0.w >= 8, $0.h >= 8 else { return nil }
+            return CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h)
+        }
+    }
+
+    /// Quartz returns windows front to back. Prefer the display showing
+    /// most of the front window, even if the pointer is on another display.
+    static func display(windows: [CGRect], displays: [DisplayGeometry]) -> DisplayGeometry? {
+        for window in windows where window.width >= 32 && window.height >= 32 {
+            var best: DisplayGeometry?
+            var area: CGFloat = 0
+            for d in displays {
+                let part = CGRect(x: d.x, y: d.y, width: d.widthPt, height: d.heightPt).intersection(window)
+                if !part.isNull, part.width * part.height > area {
+                    best = d
+                    area = part.width * part.height
+                }
+            }
+            if let best { return best }
+        }
+        return nil
+    }
+}
+
+extension ClientSession {
+    /// Capture callbacks are serialized on main. Independent SCStreams each
+    /// start at sequence 1, but the brain must see a single increasing series.
+    func publishCapture(_ frame: CapturedFrame) {
+        var next = frame
+        captureSerial &+= 1
+        next.seq = captureSerial
+        sendFrame(next)
+    }
+
+    func endFollow() {
+        guard let view = following else { return }
+        view.stop()
+        following = nil
+        desktopAfter = captureSerial &+ 1
+        lastFocus = nil
+        lastFocusAfter = nil
+        frames.removeAll()
+        latest = nil
+    }
+
+    func followOpen(_ cmd: WireCommand, _ result: ExecOutcome) {
+        endFollow()
+        guard let id = result.openedProcess, id.pid != executor.ownPID else {
+            work.sync { executor.follow(nil) }
+            desktopAfter = captureSerial &+ 1
+            finish(cmd, ExecOutcome(ok: false, error: "open_window_unavailable", via: "workspace"))
+            return
+        }
+        let view = AppWindowFollow(id)
+        following = view
+        lastFocus = nil
+        lastFocusAfter = nil
+        let timeout = DispatchWorkItem { [weak self, weak view] in
+            guard let self, let view, self.following === view, view.firstFrame == nil else { return }
+            self.windowUnavailable(view, cmd)
+        }
+        view.timeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: timeout)
+        findWindow(view, cmd, result)
+    }
+
+    func windowUnavailable(_ view: AppWindowFollow, _ cmd: WireCommand) {
+        guard following === view else { return }
+        view.stop()
+        // Leave the failed view in place until the task ends. No fallthrough
+        // to the desktop or to the previously opened process.
+        if view.firstFrame == nil {
+            finish(cmd, ExecOutcome(ok: false, error: "open_window_unavailable", via: "workspace"))
+        }
+        view.firstFrame = nil
+    }
+
+    func findWindow(_ view: AppWindowFollow, _ cmd: WireCommand, _ result: ExecOutcome) {
+        guard following === view, view.timeout?.isCancelled == false else { return }
+        let id = view.process
+        guard ProcessIdentity.of(id.pid) == id, let app = NSRunningApplication(processIdentifier: id.pid) else {
+            windowUnavailable(view, cmd)
+            return
+        }
+        let needsFocus = config.mode == .drive && Apps.frontmost?.processIdentifier != id.pid
+        if needsFocus && !view.requestedActivation {
+            view.requestedActivation = true
+            app.activate(options: [])
+        }
+        guard !needsFocus, let display = AppWindowFollow.display(windows: AppWindowFollow.windows(id.pid),
+                                                                displays: Displays.all()) else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak view] in
+                if let view { self?.findWindow(view, cmd, result) }
+            }
+            return
+        }
+        var options = config.capture
+        options.mode = .app
+        options.targetApp = String(id.pid)
+        options.displayID = display.id
+        options.fixedDisplay = true
+        options.cropToTarget = true
+        options.targetWait = 2
+        let source = ScreenCapturer(options: options, clock: clock) { [weak self, weak view] frame in
+            DispatchQueue.main.async {
+                guard let self, let view, self.following === view, view.source?.bound == id else { return }
+                if view.firstFrame == nil {
+                    guard ProcessIdentity.of(id.pid) == id,
+                          self.config.mode != .drive || Apps.frontmost?.processIdentifier == id.pid else {
+                        self.windowUnavailable(view, cmd)
+                        return
+                    }
+                    view.timeout?.cancel()
+                    self.work.sync { self.executor.follow(id, on: display) }
+                    self.publishCapture(frame)
+                    view.firstFrame = self.captureSerial
+                    var ready = result
+                    ready.observed["window_frame"] = String(self.captureSerial)
+                    self.finish(cmd, ready)
+                } else {
+                    self.publishCapture(frame)
+                }
+            }
+        }
+        view.source = source
+        let failed = { [weak self, weak view] in
+            DispatchQueue.main.async {
+                if let view { self?.windowUnavailable(view, cmd) }
+            }
+        }
+        source.onError = { _ in failed() }
+        Task {
+            do { try await source.start() } catch { failed() }
+        }
+    }
+}
