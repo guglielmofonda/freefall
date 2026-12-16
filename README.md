@@ -20,6 +20,10 @@
 
 Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
+## Hands-free on Mac
+
+This fork adds local English voice commands with **“Hey Freefall”**, a private vocabulary, and a microphone indicator that distinguishes **Ready** from **Listening**. [Set up local Phonon, stable Mac signing and optional Codex Fast](scripts/phonon/README.md). Build from this branch to use these features. The upstream releases below follow the original project.
+
 ## Install
 
 macOS 14 or later. Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
