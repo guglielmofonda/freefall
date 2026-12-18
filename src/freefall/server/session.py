@@ -1068,6 +1068,10 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "row_not_selected": "the app did not select the row. Bring it forward or use Drive",
+        "search_focus_lost": "Search did not keep focus. Check the field and try again",
+        "foreground_declined": "the app stayed in the background",
+        "foreground_ready": "the app came forward. Check the destination and try again",
         "open_window_unavailable": "no usable window appeared. Restore it on this desktop and try again",
         "window_changed": "the window changed or lost focus. Check it and try again",
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",

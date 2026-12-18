@@ -131,8 +131,14 @@ public struct AXNode: CustomStringConvertible {
         // when their window is not on the current Space.
         let containers: Set<String> = ["AXApplication", "AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"]
         if let h = hit, !containers.contains(h.role) { return h }
-        var best: (AXNode, CGFloat)?
         let roots = hit.map { $0.role == "AXApplication" ? allWindows : [$0] } ?? allWindows
+        return Self.deepest(at: p, in: roots)
+    }
+
+    /// When viewing a window on another desktop, hit-test only descendants
+    /// of that window. A global hit test can return an unrelated menu bar.
+    static func deepest(at p: CGPoint, in roots: [AXNode]) -> AXNode? {
+        var best: (AXNode, CGFloat)?
         var stack = roots.filter { $0.frame?.contains(p) ?? false }
         var seen = 0
         while let n = stack.popLast(), seen < 3000 {

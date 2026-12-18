@@ -50,6 +50,24 @@ struct IndependentWindow: Equatable, Sendable {
         return preferred(candidates(pid: pid), focus: window?.frame)
     }
 
+    /// Resolve a single Accessibility tree for the captured window. Inactive
+    /// apps may expose AXWindows without a focused or main window. The
+    /// result permits direct control actions only, never unfocused key events.
+    func clickRoot(_ pid: pid_t) -> AXNode? {
+        let windows = Self.candidates(pid: pid)
+        guard windows.contains(self) else { return nil }
+        if let focus = Self.focusedWindow(pid) {
+            guard let rect = focus.frame, matches(rect), Self.preferred(windows, focus: rect) == self,
+                  focus.attr(kAXMinimizedAttribute) as? Bool != true else { return nil }
+            return focus
+        }
+        guard windows.count == 1 else { return nil }
+        let roots = AXNode.application(pid: pid).windows.filter {
+            $0.pid == pid && $0.frame.map(matches) == true && $0.attr(kAXMinimizedAttribute) as? Bool != true
+        }
+        return roots.count == 1 ? roots.first : nil
+    }
+
     func acceptsInput(_ pid: pid_t) -> Bool {
         guard let window = Self.focusedWindow(pid), let rect = window.frame, matches(rect),
               window.attr(kAXMinimizedAttribute) as? Bool != true else { return false }

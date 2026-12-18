@@ -263,6 +263,8 @@ If screen capture cannot start, the overlay says why. Check Screen Recording for
 
 When a task opens an app on macOS, Freefall waits for a new frame showing that app before continuing. Background can see the app behind another window. If the app is on another desktop, Freefall tries to capture its focused window directly and checks focus again before acting. Drive brings it forward and checks focus before typing. Name the tab, project or conversation you want so the planner can find it within the app. If macOS cannot share the window or identify it uniquely, restore it on the current desktop. Private mode stays pinned to its chosen app.
 
+In Background, Freefall checks selection on supported chat rows and verifies that Search kept focus before typing. If the app ignores the press, Freefall can ask to bring it forward. Cancel or let the prompt expire to stop. If you approve, Freefall checks a fresh view before continuing. This leaves your input mode unchanged.
+
 In Drive and Dry-run, moving the mouse or typing can interrupt a request while the model is still planning. Use the confirmation prompt normally when Freefall asks for approval.
 
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:

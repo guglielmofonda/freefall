@@ -529,3 +529,31 @@ def test_no_window_stops_instead_of_typing_into_a_different_app(monkeypatch):
             await until(ws, "task.updated", state="stopped")
 
     asyncio.run(run())
+
+
+def test_verified_click_errors_stop_or_replan_without_typing(monkeypatch):
+    from test_server import frame
+
+    for error in ("row_not_selected", "search_focus_lost", "foreground_declined"):
+        assert not recoverable(error, "background")
+        assert "app reported an execution error" not in command_stop_reason("click", error, False)
+
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [["click 20 30", 'type "stale"'], ['say "Which result?"']], seen)
+
+    async def run():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="look for a conversation")
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == "click 20 30"
+            await ws.send(frame(18, "red"))
+            await refuse(ws, cmd, "foreground_ready")
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == 'say "Which result?"' and cmd["frame_seq"] == 18
+            await ack(ws, cmd)
+            await until(ws, "task.updated", needs_input=True)
+            assert "Check the selected row or Search focus" in seen[1][1]
+
+    asyncio.run(run())

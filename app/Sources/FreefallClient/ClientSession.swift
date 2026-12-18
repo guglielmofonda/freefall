@@ -119,11 +119,12 @@ public final class ClientSession {
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
-        config.interruptsOnInput && !takeoverPending && !stopped &&
+        (config.interruptsOnInput || following?.requiresForeground == true) && !takeoverPending && !stopped &&
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
     var following: AppWindowFollow?
+    var pendingForeground: (id: String, cmd: WireCommand)?
     var captureSerial: UInt32 = 0
     var desktopAfter: UInt32?
     var tap: UserInputTap?
@@ -274,6 +275,7 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onConfirm = { [weak self] id, ok in
+            if self?.answerForeground(id: id, approved: ok) == true { return }
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
@@ -1060,6 +1062,7 @@ public final class ClientSession {
                     self.followOpen(cmd, out)
                     return
                 }
+                if backend === self.executor, self.offerForeground(for: command, cmd: cmd, result: out) { return }
                 self.finish(cmd, out)
             }
         }
@@ -1144,7 +1147,11 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
-        let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
+        let interruptPlan = scope == .userInput && acceptsTakeover && planning
+        if let pendingForeground, overlay?.model.confirm?.id == pendingForeground.id {
+            overlay?.model.confirm = nil
+        }
+        pendingForeground = nil
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }

@@ -332,6 +332,8 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 RECOVERY_HINTS = {
+    "foreground_ready": "the user approved bringing the app forward. The earlier click could not be verified. "
+    "Inspect the new frame. Check the selected row or Search focus before typing. Do not repeat a completed action.",
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
@@ -376,6 +378,10 @@ _STOP_CAUSES = {
     "background_focus": "the action required foreground focus",
     "element_disabled": "the control was disabled",
     "ax_focus_failed": "the field refused focus",
+    "row_not_selected": "the app did not select the row. Bring the window forward or use Drive",
+    "search_focus_lost": "Search did not keep focus. Check the field before trying again",
+    "foreground_declined": "the app needed focus and stayed in the background",
+    "foreground_ready": "the window came forward. Check the destination before continuing",
     "no acknowledgement": "the app did not confirm the action",
     "no_frame_mapping": "the display could not be matched to the screen image",
     "copy_failed": "the selection could not be copied",

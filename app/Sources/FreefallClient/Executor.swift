@@ -75,11 +75,15 @@ public final class Executor {
     private(set) var followed: ProcessIdentity?
     private var followedDisplay: DisplayGeometry?
     private var followedWindow: IndependentWindow?
+    private var needsForeground = false
     var identity: (pid_t) -> ProcessIdentity? = ProcessIdentity.of
     var windows: (pid_t) -> [CGRect] = AppWindowFollow.windows
     var foregroundPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
 
-    func follow(_ process: ProcessIdentity?, on display: DisplayGeometry? = nil, window: IndependentWindow? = nil) {
+    func follow(_ process: ProcessIdentity?, on display: DisplayGeometry? = nil, window: IndependentWindow? = nil,
+                needsForeground: Bool = false) {
+        self.needsForeground = needsForeground
+        searchTarget = nil
         followedWindow = window
         (poster as? CGEventPoster)?.independentWindow = window
         followed = process
@@ -95,6 +99,8 @@ public final class Executor {
     public private(set) var postedCount = 0
     /// Element focused by the last background click, used by `type`.
     var lastFocused: AXNode?
+    /// A later keystroke must never land in a composer after Search lost focus.
+    var searchTarget: AXNode?
     /// Only the next command can use a verified background Cmd+A.
     private(set) var selectedAll: SelectedAll?
     /// Drive mode with a target app refuses clicks that would land on another
@@ -229,10 +235,17 @@ public final class Executor {
         let cursor: CGPoint? = cmd.point.flatMap { p in
             mapping.map { m in let g = m.toGlobal(Double(p.x), Double(p.y)); return CGPoint(x: g.x, y: g.y) }
         }
+        var clickRoot: AXNode?
         if let id = followed, !cmd.isShow, cmd.isMutating || cursor != nil || cmd.verb == "hold" {
             let rects: [CGRect]
             if let window = followedWindow {
-                guard mode == .background, identity(id.pid) == id, window.acceptsInput(id.pid) else {
+                guard mode == .background, identity(id.pid) == id else {
+                    return ExecOutcome(ok: false, error: "window_changed", via: "none")
+                }
+                if case .click(_, _, .left, 1) = cmd, preferAX, held.isEmpty {
+                    clickRoot = window.clickRoot(id.pid)
+                }
+                if clickRoot == nil && !window.acceptsInput(id.pid) {
                     return ExecOutcome(ok: false, error: "window_changed", via: "none")
                 }
                 rects = [window.frame]
@@ -244,7 +257,7 @@ public final class Executor {
                 return ExecOutcome(ok: false, error: "window_changed", via: "none")
             }
             guard identity(id.pid) == id, !rects.isEmpty,
-                  mode != .drive || foregroundPID() == id.pid,
+                  (mode != .drive && !needsForeground) || foregroundPID() == id.pid,
                   cursor.map({ point in rects.contains { $0.contains(point) } }) ?? true else {
                 return ExecOutcome(ok: false, error: "window_changed", via: "none")
             }
@@ -285,7 +298,7 @@ public final class Executor {
             }
             return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "hid-events", postedAt: t, planned: planned, cursor: cursor)
         case .background:
-            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
+            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection, clickRoot: clickRoot)
         }
     }
 
@@ -316,7 +329,8 @@ public final class Executor {
         }
     }
 
-    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, selection: SelectedAll?) -> ExecOutcome {
+    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?,
+                    selection: SelectedAll?, clickRoot: AXNode? = nil) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
 
         switch cmd {
@@ -339,18 +353,34 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
+        let app = AXNode.application(pid: pid)
+        switch cmd {
+        case .click, .double, .drag:
+            lastFocused = nil
+            searchTarget = nil
+        case .type, .press, .hold:
+            if let field = searchTarget, !Self.sameFocus(field, app: app) {
+                return fail("search_focus_lost")
+            }
+        default: break
+        }
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
-        let app = AXNode.application(pid: pid)
-
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
-            // For a different Space a global AX hit can point at the
-            // wrong window. Use the event pinned to the captured window.
-            if followedWindow == nil, let p = cursor, let hit = app.elementOrDeepest(at: p), hit.pid == pid {
-                if let out = axClick(hit, planned: planned, cursor: p) { return out }
+            if let p = cursor {
+                let hit: AXNode?
+                if let root = clickRoot {
+                    hit = AXNode.deepest(at: p, in: [root])
+                } else {
+                    hit = followedWindow == nil ? app.elementOrDeepest(at: p) : nil
+                }
+                if let hit, hit.pid == pid, let out = axClick(hit, planned: planned, cursor: p) { return out }
+                // A window-scoped AX press does not require keyboard focus.
+                // The raw event fallback still does.
+                if let window = followedWindow, !window.acceptsInput(pid) { return fail("window_changed") }
             }
         case .type(let text):
             if let out = axType(text, app: app, planned: planned) { return out }
@@ -382,11 +412,35 @@ public final class Executor {
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
 
+    static func sameFocus(_ expected: AXNode, app: AXNode) -> Bool {
+        guard let actual = app.focused, actual.pid == app.pid, actual.pid == expected.pid else { return false }
+        return CFEqual(actual.element, expected.element)
+    }
+
     /// Press a button-like element, or focus a text element.
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
         var node: AXNode? = hit
         for _ in 0..<4 {
             guard let n = node, followed == nil || n.pid == followed?.pid else { break }
+            if let control = VerifiedClick.control(role: n.role, subrole: n.subrole,
+                                                   selected: n.attr(kAXSelectedAttribute) as? Bool, actions: n.actions) {
+                let app = AXNode.application(pid: n.pid)
+                let t = clock.now()
+                guard n.enabled else { return ExecOutcome(ok: false, error: "element_disabled", via: "none") }
+                let verified = control.pressOnce(press: { n.perform(kAXPressAction) }, check: {
+                    switch control {
+                    case .search: return Self.sameFocus(n, app: app)
+                    case .row: return n.attr(kAXSelectedAttribute) as? Bool == true
+                    }
+                })
+                guard verified else {
+                    return ExecOutcome(ok: false, error: control.error, via: "ax-press", postedAt: t, cursor: cursor)
+                }
+                if control == .search { searchTarget = n }
+                return ExecOutcome(ok: true, via: "ax-press", postedAt: t,
+                                   observed: [control == .search ? "focused" : "selected": "true"],
+                                   planned: planned, cursor: cursor)
+            }
             if n.isText {
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
@@ -905,6 +959,8 @@ public final class Executor {
     /// (for `computer.input.nack.released`).
     @discardableResult
     public func releaseAll() -> [String] {
+        searchTarget = nil
+        lastFocused = nil
         selectedAll = nil
         let names = held.names
         guard !names.isEmpty else { return [] }

@@ -9,6 +9,7 @@ final class AppWindowFollow {
     var firstFrame: UInt32?
     var timeout: DispatchWorkItem?
     var requestedActivation = false
+    var requiresForeground = false
     var checkedOtherSpaces = false
     var retries = 0
 
@@ -72,7 +73,50 @@ extension ClientSession {
         latest = nil
     }
 
-    func followOpen(_ cmd: WireCommand, _ result: ExecOutcome) {
+    /// Only ask after a directly targeted row or Search control refused
+    /// verification. No ordinary mouse event, key or failed send is replayed.
+    func offerForeground(for command: Command, cmd: WireCommand, result: ExecOutcome) -> Bool {
+        guard case .click(_, _, .left, 1) = command, config.mode == .background,
+              !result.ok, result.via == "ax-press",
+              result.error == "row_not_selected" || result.error == "search_focus_lost",
+              let view = following, !view.requiresForeground, view.firstFrame != nil,
+              let model = overlay?.model, model.confirm == nil, pendingForeground == nil,
+              stopShortcutAvailable, ProcessIdentity.of(view.process.pid) == view.process,
+              let app = NSRunningApplication(processIdentifier: view.process.pid), !app.isActive else { return false }
+        let key = UUID().uuidString
+        pendingForeground = (key, cmd)
+        let name = String((app.localizedName ?? "app").prefix(32))
+        model.requestConfirm(id: key, summary: "Bring \(name) forward to continue?", countdown: min(10, confirmCountdown))
+        // Hover can pause the pill. Stay within the wire command's timeout.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 16) { [weak self] in
+            guard let self, self.pendingForeground?.id == key, self.overlay?.model.confirm?.id == key else { return }
+            self.overlay?.model.answerConfirm(false)
+        }
+        return true
+    }
+
+    func answerForeground(id: String, approved: Bool) -> Bool {
+        guard let pending = pendingForeground, pending.id == id else { return false }
+        pendingForeground = nil
+        guard !stopped, inFlight?.cmd_id == pending.cmd.cmd_id else { return true }
+        guard approved, let view = following, view.firstFrame != nil,
+              ProcessIdentity.of(view.process.pid) == view.process,
+              let app = NSRunningApplication(processIdentifier: view.process.pid), let url = app.bundleURL else {
+            finish(pending.cmd, ExecOutcome(ok: false, error: "foreground_declined", via: "none"))
+            return true
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
+        // Capture again after activation. The planner, never this callback,
+        // decides what is still needed from the fresh image.
+        var refresh = ExecOutcome(ok: false, error: "foreground_ready", via: "workspace")
+        refresh.openedProcess = view.process
+        followOpen(pending.cmd, refresh, requiresForeground: true)
+        return true
+    }
+
+    func followOpen(_ cmd: WireCommand, _ result: ExecOutcome, requiresForeground: Bool = false) {
         endFollow()
         guard let id = result.openedProcess, id.pid != executor.ownPID else {
             work.sync { executor.follow(nil) }
@@ -81,6 +125,7 @@ extension ClientSession {
             return
         }
         let view = AppWindowFollow(id)
+        view.requiresForeground = requiresForeground
         following = view
         lastFocus = nil
         lastFocusAfter = nil
@@ -111,15 +156,15 @@ extension ClientSession {
             windowUnavailable(view, cmd)
             return
         }
-        let needsFocus = config.mode == .drive && Apps.frontmost?.processIdentifier != id.pid
-        if needsFocus && !view.requestedActivation {
+        let needsFocus = (config.mode == .drive || view.requiresForeground) && Apps.frontmost?.processIdentifier != id.pid
+        if needsFocus && !view.requiresForeground && !view.requestedActivation {
             view.requestedActivation = true
             app.activate(options: [])
         }
         guard !needsFocus, let display = AppWindowFollow.display(windows: AppWindowFollow.windows(id.pid),
                                                                 displays: Displays.all()) else {
             view.retries += 1
-            if view.retries >= 4, !view.checkedOtherSpaces {
+            if view.retries >= 4, !view.checkedOtherSpaces, !view.requiresForeground {
                 view.checkedOtherSpaces = true
                 work.async { [weak self, weak view] in
                     guard let self, let view, ProcessIdentity.of(id.pid) == id else { return }
@@ -161,13 +206,15 @@ extension ClientSession {
                 guard let self, let view, self.following === view, view.source?.bound == id else { return }
                 if view.firstFrame == nil {
                     guard ProcessIdentity.of(id.pid) == id,
-                          self.config.mode != .drive || Apps.frontmost?.processIdentifier == id.pid else {
+                          (self.config.mode != .drive && !view.requiresForeground) || Apps.frontmost?.processIdentifier == id.pid else {
                         self.windowUnavailable(view, cmd)
                         return
                     }
                     view.timeout?.cancel()
                     self.events.log(window == nil ? "Window follow: app frame ready" : "Window follow: independent frame ready")
-                    self.work.sync { self.executor.follow(id, on: display, window: window) }
+                    self.work.sync {
+                        self.executor.follow(id, on: display, window: window, needsForeground: view.requiresForeground)
+                    }
                     self.publishCapture(frame)
                     view.firstFrame = self.captureSerial
                     var ready = result
