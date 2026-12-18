@@ -665,11 +665,31 @@ public final class Executor {
         return ApplicationNames.installed(name)
     }
 
+    /// Reopening a running app may cause it to activate itself even when
+    /// NSWorkspace is asked not to activate it. A usable existing window
+    /// needs no launch event. Never infer which of several processes to use.
+    static func reusableApp(_ target: OpenTarget, activate: Bool,
+                            lookup: (URL) -> ProcessIdentity?) -> ProcessIdentity? {
+        guard !activate, case .app(let path) = target else { return nil }
+        return lookup(URL(fileURLWithPath: path).standardizedFileURL)
+    }
+
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
     /// bring it forward (drive); background opens without taking focus.
     /// Returns an error string or nil. Replaceable in tests.
     public lazy var performOpen: (OpenTarget, Bool) -> String? = { [weak self] target, activate in
         let ws = NSWorkspace.shared
+        if let existing = Self.reusableApp(target, activate: activate, lookup: { url in
+            let matches = ws.runningApplications.filter { $0.bundleURL?.standardizedFileURL == url }
+            guard matches.count == 1, let app = matches.first, !app.isHidden, !app.isTerminated,
+                  let id = ProcessIdentity.of(app.processIdentifier),
+                  !AppWindowFollow.windows(id.pid).isEmpty || IndependentWindow.resolve(id.pid) != nil,
+                  !app.isTerminated else { return nil }
+            return id
+        }) {
+            self?.openedProcess = existing
+            return nil
+        }
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = activate
         let done = DispatchSemaphore(value: 0)

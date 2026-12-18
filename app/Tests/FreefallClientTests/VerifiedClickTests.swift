@@ -1,4 +1,5 @@
 import ApplicationServices
+import Foundation
 import FreefallCore
 import Testing
 @testable import FreefallClient
@@ -82,5 +83,22 @@ import Testing
         session.halt(nack: nil)
         #expect(!session.answerForeground(id: "late", approved: true))
         #expect(session.following == nil && session.executor.postedCount == 0)
+    }
+
+    @Test func onlyBackgroundAppOpensReuseWindows() {
+        let id = ProcessIdentity(pid: 111, startSec: 42, startUsec: 5)
+        let app = OpenTarget.app(path: "/Applications/Example.app")
+        var queries = 0
+        func find(_ url: URL) -> ProcessIdentity? {
+            queries += 1
+            return url.lastPathComponent == "Example.app" ? id : nil
+        }
+        #expect(Executor.reusableApp(app, activate: false, lookup: find) == id)
+        #expect(Executor.reusableApp(app, activate: true, lookup: find) == nil)
+        #expect(Executor.reusableApp(.folder(path: "/tmp"), activate: false, lookup: find) == nil)
+        let link = OpenTarget.link(url: URL(string: "https://example.com")!, browser: nil)
+        #expect(Executor.reusableApp(link, activate: false, lookup: find) == nil)
+        #expect(queries == 1)
+        #expect(Executor.reusableApp(app, activate: false, lookup: { _ in nil }) == nil)
     }
 }
